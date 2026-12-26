@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Partitions</title>
+<style>
+  button { margin: 2px; }
+  summary { cursor: pointer; }
+  main, details { overflow-wrap: anywhere; }
+  .subsets { --columns:1; display:grid; grid-template-columns:repeat(var(--columns),minmax(0,1fr)); gap:0 12px; line-height:1.5; }
+  .batch { content-visibility:auto; contain-intrinsic-block-size:auto calc(180em / var(--columns)); }
+  @media (min-width:46em) { .subsets { --columns:2; } }
+  @media (min-width:69em) { .subsets { --columns:3; } }
+  @media (min-width:92em) { .subsets { --columns:4; } }
+</style>
+</head>
+<body>
+<main id="page"></main>
+<script>
+"use strict";
+const page = document.getElementById('page');
+const nums = n => Array.from({length:n}, (_,i)=>i+1);
+const fmt = n => n.toLocaleString('en-US');
+const setText = xs => '{' + xs.join(', ') + '}';
+const link = (path,text) => '<a href="#'+path+'">'+text+'</a>';
+const btn = (path,text,extra='') => '<button type="button" '+(path===null?'disabled':'data-go="'+path+'"')+' '+extra+'>'+text+'</button>';
+const details = (title,body,open=false) => '<details'+(open?' open':'')+'><summary>'+title+'</summary>'+body+'</details>';
+const plural = (n,unit) => fmt(n)+' '+unit+(n===1?'':'s');
+function check(condition) {
+    if (!condition) throw new RangeError('Invalid branch');
+}
+function integer(value,lo,hi){
+    check(typeof value==='string' && /^[1-9][0-9]{0,7}$/.test(value) && +value>=lo && +value<=hi);
+    return +value;
+}
+function view(title,body,root='',up=''){
+    const nav=['<a href="index.html">Index</a>',link('','Partitions')];
+    if (root && root!==up) nav.push(link(root,'Restart'));
+    if (location.hash.startsWith('#3/s')) nav.push(btn(up||null,'Undo'));
+    else if (up) nav.push(link(up,'Back'));
+    page.innerHTML='<nav>'+nav.join(' · ')+'</nav><h2>'+title+'</h2>'+body;
+}
+
+let lastSubset;
+function subsetsPage(path,s,n,filter){
+    const groups=matchingSets(s,n);
+    const values=filter?[filter]:nums(groups.length-1).filter(f=>groups[f]);
+    check(values.length && values.every(f=>groups[f]?.length));
+    const total=values.reduce((t,f)=>t+groups[f].length,0);
+    const jumps=values.length>1?values.map(f=>'<button data-f="'+f+'">f(S) = '+f+'</button>').join(''):'';
+    const sections=values.map(f=>{
+        const sets=groups[f];
+        let html='<h3 id="f'+f+'">f(S) = '+f+' ('+fmt(sets.length)+')</h3>';
+        for(let i=0;i<sets.length;i+=120){
+            const batch=sets.slice(i,i+120);
+            html+='<div class="subsets'+(batch.length===120?' batch':'')+'">'+
+                batch.map(t=>link(setPath(t),setName(t))).join('')+'</div>';
+        }
+        return html;
+    });
+    view('3c. '+plural(total,'subset'),jumps+sections.join(''),'3/s',path);
+    if(lastSubset?.source===location.hash.slice(1)){
+        const target=page.querySelector('.subsets a[href="#'+lastSubset.path+'"]');
+        target?.focus({preventScroll:true});
+        target?.scrollIntoView({block:'center'});
+    }
+}
+
+const size=1<<16, full=size-1;
+const positions=nums(16).map(i=>i-1);
+const elements=s=>nums(16).filter(i=>s & (1<<(i-1)));
+let census;
+function survey(){
+    if(census) return census;
+    const sum=new Uint8Array(size), count=new Uint8Array(size), blocks=new Uint16Array(size);
+    for(let s=1;s<size;s++) sum[s]=sum[s&(s-1)]+(32-Math.clz32(s&-s));
+    let most=0;
+    for(let k=1;k<=136;k++){
+        const limit=1<<Math.min(k,16);
+        const ok=new Uint8Array(limit);
+        ok[0]=1;
+        for(let s=1;s<limit;s++){
+            const r=sum[s]%k||k;
+            for(let t=s;t;t&=t-1){
+                const bit=t&-t, x=32-Math.clz32(bit);
+                if(x<=r && ok[s^bit]) { ok[s]=1; break; }
+            }
+            if(ok[s] && r===k){
+                const b=sum[s]/k;
+                blocks[s]|=1<<(b-1);
+                count[s]++;
+                most=Math.max(most,b);
+            }
+        }
+    }
+    census={sum,count,blocks,most};
+    return census;
+}
+const setPath=s=>'3/s'+positions.map(i=>(s>>i)&1).join('');
+const setName=s=>setText(elements(s));
+function validSums(s){
+    const {sum,blocks,most}=survey();
+    return nums(most).filter(i=>blocks[s]&(1<<(i-1))).map(i=>sum[s]/i).reverse();
+}
+function matchingSets(s,n) {
+    const groups=[];
+    for(let t=s;t<size;t+=1<<n){
+        if(!t) continue;
+        const f=census.count[t];
+        (groups[f] ||= []).push(t);
+    }
+    return groups;
+}
+function setCase(parts) {
+    const [word,choice,step]=parts;
+    const fixed=word==='a';
+    check(parts.length<=3 && (fixed || /^s[01]{0,16}$/.test(word)));
+    const path='3/'+word, n=fixed?16:word.length-1, root=fixed?'3/a':'3/s';
+    const s=fixed?full:word.slice(1).split('').reduce((a,x,i)=>a|(+x<<i),0);
+    check(n<16 || s!==0);
+    const {count,most}=survey();
+    if(!fixed && (choice==='f'||choice==='all')){
+        check(choice==='f'||step===undefined);
+        return subsetsPage(path,s,n,choice==='f'?integer(step,1,most):0);
+    }
+    check(step===undefined && (n===16 || choice===undefined));
+    if(n===16){
+        const opened=choice===undefined?0:integer(choice,1,136);
+        const up=lastSubset?.path===path?lastSubset.source:path.slice(0,-1);
+        return view('',
+            '<p>S = '+setName(s)+(fixed?'':'<br>f(S) = '+count[s])+'</p>'+
+            partitionRows(s,opened),
+            fixed?'':root,fixed?'':up);
+    }
+    lastSubset=null;
+    const half=1<<(15-n), skip=half-(s?0:1);
+    const body='<p>S = '+setName(s)+'</p>'+
+        btn(path+'1','Include '+(n+1)+' ('+fmt(half)+')')+btn(skip?path+'0':null,'Exclude '+(n+1)+' ('+fmt(skip)+')')+
+        '<p>'+link(path+'/all',(n?'':'All ')+plural(half+skip,'subset'))+'</p>';
+    view('',body,n?root:'',n?path.slice(0,-1):'');
+}
+
+function partitions(s,k){
+    const results=[], groups=[];
+    function visit(remaining){
+        if(census.sum[remaining]===k){
+            results.push([...groups,remaining]);
+            return;
+        }
+        const first=remaining & -remaining;
+        for(let group=remaining;group;group=(group-1)&remaining){
+            if(!(group & first) || census.sum[group]!==k) continue;
+            groups.push(group);
+            visit(remaining ^ group);
+            groups.pop();
+        }
+    }
+    visit(s);
+    return results;
+}
+function partitionRows(s,opened){
+    return validSums(s).map(k=>{
+        const rows=partitions(s,k);
+        const body='<p>'+plural(rows.length,'partition')+'</p><ol>'+
+            rows.map(groups=>'<li>'+groups.map(setName).join(', ')+'</li>').join('')+'</ol>';
+        return details('k = '+k,body,k===opened);
+    }).join('');
+}
+
+function render(){
+    const [tree,...parts]=location.hash.slice(1).split('/');
+    window.scrollTo(0,0);
+    if(!tree){
+        document.title='Partitions';
+        page.innerHTML='<nav><a href="index.html">Index</a></nav>'+
+            '<p>'+link('3/a','3a. S = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}')+'</p>'+
+            '<p>'+link('3/s','3c. Maximize f(S)')+'</p>';
+        return;
+    }
+    try {
+        check(tree==='3');
+        setCase(parts);
+    } catch(error) {
+        if(!(error instanceof RangeError && error.message==='Invalid branch')) throw error;
+        view('Unknown case','');
+    }
+}
+page.addEventListener('click',event=>{
+    const jump=event.target.closest('button[data-f]');
+    if(jump) document.getElementById('f'+jump.dataset.f).scrollIntoView();
+    const subset=event.target.closest('.subsets a');
+    if(subset) lastSubset={source:location.hash.slice(1),path:subset.hash.slice(1)};
+    const button=event.target.closest('button[data-go]');
+    if(button) location.hash=button.dataset.go;
+});
+window.addEventListener('hashchange',render);
+render();
+</script>
+</body>
+</html>

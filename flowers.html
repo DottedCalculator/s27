@@ -1,27 +1,47 @@
 <!doctype html>
 <html lang="en">
+<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Flowers</title>
 <style>
-body { margin: 0 }
-header { padding: 8px }
-main { position: absolute; inset: 40px 0 0; margin: auto; width: min(96vw, calc(100vh - 48px), 680px); height: min(96vw, calc(100vh - 48px), 680px) }
-svg { position: absolute; width: 100%; height: 100%; pointer-events: none }
-main button { position: absolute; transform: translate(-50%,-50%); width: min(10vmin, 46px); height: min(10vmin, 36px); padding: 0 }
-button[aria-pressed="true"] { outline: 2px dashed black; outline-offset: 2px }
+  button { margin: 2px; }
+  main { overflow-wrap: anywhere; }
+  #game:not([hidden]) { position:absolute; inset:8px 0 0; display:flex; flex-direction:column; }
+  #game header { display:flex; align-items:baseline; flex-wrap:wrap; gap:0 6px; padding:0 8px; min-height:32px; }
+  #extras:not([hidden]) { display:contents; }
+  #extras > * { white-space:nowrap; }
+  #stage { flex:1; display:grid; place-items:center; container-type:size; }
+  .patterns { display:grid; grid-template-columns:repeat(auto-fill,160px); column-gap:14px; }
+  .patterns a { display:flex; align-items:center; height:24px; }
+  .patterns a::before, .patterns a::after { content:""; width:8px; height:8px; border-radius:50%; margin:0 71px 0 1px; }
+  .patterns a:hover, .patterns a:focus { outline:1px solid; }
+  #board { position:relative; width:min(96vw,calc(100cqh - 8px),680px); aspect-ratio:1; }
+  #board svg { position: absolute; width: 100%; height: 100%; pointer-events: none }
+  #result { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); text-align:center; white-space:nowrap; pointer-events:none; padding:2px 5px; background:rgb(255 255 255 / 90%); }
+  #winner { display:block; }
+  #board button { margin:0; position: absolute; transform: translate(-50%,-50%); width: min(10vmin, 46px); height: min(10vmin, 36px); padding: 0 }
+  #board button[aria-pressed="true"] { outline: 2px dashed black; outline-offset: 2px }
 </style>
+</head>
+<body>
+<main id="page"></main>
+<div id="game" hidden>
 <header>
+<span><a href="index.html">Index</a> · <a href="#">Flowers</a></span>
 <button type="button" id="restart">Restart</button>
-<a href="index.html">Change player</a>
-<output id="result" aria-live="polite"></output>
+<button type="button" id="undo" disabled>Undo</button>
+<div id="extras" hidden></div>
 </header>
-<main aria-label="Flower game">
+<div id="stage">
+<main id="board" aria-label="Flower game">
 <svg viewBox="0 0 1000 1000" aria-hidden="true"></svg>
+<output id="result" aria-live="polite">Lanie - Selena<br><strong id="counts">0 - 0</strong><span id="winner"></span></output>
 </main>
+</div>
+</div>
 <script id="logic">
 function engine() {
-    // Pack two endpoints into one byte. "inside" describes one open arc.
     const cache = new Map();
     const ends = new Int32Array(256), inside = new Int32Array(256);
     function edge(a,b) {return a < b ? 16*a+b : 16*b+a}
@@ -34,10 +54,6 @@ function engine() {
         return inArc !== 0 && inArc !== both;
     }
 
-    // Positions use 0 for white, 1 for the player to move, 2 for the other.
-    // y and z hold vulnerable edges of the mover and opponent respectively.
-    // The board determines a rotation and reflection. Breaking ties arbitrarily
-    // can miss a cache hit, but cannot identify two inequivalent positions.
     function key(b,y,z) {
         const n=b.length, place=3**(n-1);
         let best=Infinity, turn=0, direction=0;
@@ -59,10 +75,6 @@ function engine() {
         return id+'|'+a.sort().join('.')+'|'+c.sort().join('.');
     }
 
-    // Consecutive flowers of one color have exactly the same crossing
-    // relationships with every possible future opposing edge. Merge such runs.
-    // Edges entirely inside a run can never be erased. Keep multiplicities
-    // for all other edges. Only FUTURE erasures enter the recursion.
     function compress(board,y,z) {
         const b=[], m=[];
         for (const c of board) {
@@ -93,8 +105,6 @@ function engine() {
             for (let j=0;j<n;j++) if (b[j]===1) {
                 const e=edge(i,j), length=Math.min(Math.abs(i-j),n-Math.abs(i-j));
                 const left=z.filter(f=>!crosses(e,f)), count=z.length-left.length;
-                // If a side from i is available, it dominates any other edge
-                // from i that erases nothing. Two available sides are equivalent.
                 if (safe && length>1 && !count) continue;
                 if (length===1 && triedSide) continue;
                 if (length===1) triedSide=true;
@@ -106,10 +116,6 @@ function engine() {
         return list.sort((a,b)=>b.priority-a.priority);
     }
 
-    // Is the mover able to force at least k future opposing erasures minus
-    // future own erasures? A move erasing c contributes c minus the child's
-    // value. Thus this threshold is attainable iff some child cannot force
-    // c-k+1. The last move is always permanent.
     function can(b,y,z,k) {
         let w=0;
         for (const v of b) if (!v) w++;
@@ -143,7 +149,6 @@ function engine() {
         return false;
     }
 
-    // Keep real labels until the start of each minimax query.
     function read(history) {
         const board=Array(16).fill(0), edges=[[],[]], lost=[0,0];
         function check(cond,word) {if (!cond) throw Error('Invalid move '+word)}
@@ -168,14 +173,13 @@ function engine() {
 
     function outcome(history) {
         const {state,lead}=read(history);
-        if (history.length<=2) return 0; // interval strategy for either player
+        if (history.length<=2) return 0;
         if (can(...state,1-lead)) return 1;
         return can(...state,-lead)?0:-1;
     }
     return {read,can,outcome};
 }
 
-// Clockwise labels. Positions use a list of moves such as 0, 8, 1:0, 2:8.
 const solver=engine();
 function reply(h) {
     const a=solver.read(h), n=h.length;
@@ -184,13 +188,10 @@ function reply(h) {
     if (n===1) return String((root+8)%16);
     const other=Number(h[1]);
 
-    // Exact opening choices verified against the minimax solver.
     if (n===2) return ((root+(other===(root+1)%16 ? 15 : 1))%16)+":"+root;
     if (n===3) {
         const x=Number(h[2].split(":")[0]);
         const d=(other-root+16)%16, k=(x-root+16)%16;
-        // If yellow jumped, play next to its new endpoint across the chord.
-        // Otherwise every legal purple reply draws against perfect play.
         let y=(x+(d<k?1:15))%16;
         if (a.board[y]) y=(x+(d<k?15:1))%16;
         if (a.board[y]) y=a.board.indexOf(0);
@@ -207,7 +208,6 @@ function reply(h) {
         }
     }
     candidates.sort((x,y)=>y.order-x.order);
-    // Try to force a win, then a draw. No need to search the rest after success.
     for (const goal of [1,0]) {
         for (const {word,child} of candidates)
             if (!solver.can(...child.state,1-goal-child.lead)) return word;
@@ -216,130 +216,348 @@ function reply(h) {
 }
 </script>
 <script>
-const board=document.querySelector("main"), lines=document.querySelector("svg");
-const points=Array.from({length:16},(_,i)=>{
-    const angle=Math.PI*i/8;
-    return [500+437*Math.sin(angle),500-437*Math.cos(angle)];
-});
-const colors=["yellow","purple"], names=["Lanie","Selena"];
-let mode="L", h=[], pos, selected=null, worker=null, timer=0, version=0;
-const buttons=points.map(([x,y],i)=>{
-    const b=document.createElement("button");
-    b.type="button";
-    b.textContent=i;
-    b.style.left=x/10+"%";
-    b.style.top=y/10+"%";
-    b.onclick=()=>choose(i);
-    b.oncontextmenu=e=>{
-        if (!h.length) {e.preventDefault(); start("S")}
-    };
-    board.appendChild(b);
-    return b;
-});
-function computerTurn(){
-    return h.length<16 && mode!=="B" && pos.p===(mode==="S"?0:1);
-}
-function paint(){
-    const finished=h.length===16, waiting=computerTurn();
-    const [y,p]=pos.edges.map(list=>list.length);
-    let action=finished ? (y===p?"Draw":names[y>p?0:1]+" wins") :
-        (waiting?"Computer":mode==="B"?names[pos.p]:"You")+
-        (selected===null?" to play":" — connect "+selected+" to "+colors[pos.p]);
-    document.title=action+" | Lanie "+y+" – "+p+" Selena";
-    document.getElementById("result").textContent=finished
-        ? action+" "+Math.max(y,p)+"–"+Math.min(y,p)
-        : "";
-    board.setAttribute("aria-label",document.title);
-    lines.replaceChildren();
-    pos.edges.forEach((edges,side)=>edges.forEach(e=>{
-        const [x1,y1]=points[e>>4], [x2,y2]=points[e&15];
-        const line=document.createElementNS("http://www.w3.org/2000/svg","line");
-        for (const [attr,value] of Object.entries({x1,y1,x2,y2,stroke:side?"purple":"#d9ae00","stroke-width":4}))
-            line.setAttribute(attr,value);
-        lines.appendChild(line);
-    }));
-    buttons.forEach((b,i)=>{
-        const c=selected===i?pos.p+1:pos.board[i];
-        b.style.backgroundColor=c?colors[c-1]:"";
-        b.style.color=c===2?"white":"black";
-        b.setAttribute("aria-pressed",String(i===selected));
-        b.setAttribute("aria-label",i+" "+(c?colors[c-1]:"white"));
-        b.setAttribute("aria-disabled",String(finished||waiting||
-            (pos.board[i]!==0&&(selected===null||pos.board[i]!==pos.p+1))));
-    });
-}
-function choose(i){
-    if (computerTurn() || h.length===16) return;
-    if (!pos.board[i]){
-        if (h.length<2) return commit(String(i));
-        if (h.length<4) return commit(i+":"+h[pos.p]); // only possible endpoint
-        selected=selected===i?null:i;
-        paint();
-    } else if (selected!==null && pos.board[i]===pos.p+1) {
-        commit(selected+":"+i);
-    }
-}
-function link(m,moves){return "#"+[m,...moves].join("/")}
-function setPage(m,moves,replace=false){
-    history[replace?"replaceState":"pushState"](null,"",link(m,moves));
-    loadPosition();
-}
-function start(m){setPage(m,[])}
-function commit(word){setPage(mode,[...h,word])}
+"use strict";
 
-// Keep the board responsive during a search. A stale reply after Back is discarded.
-function askComputer(){
-    const token=version;
-    const done=word=>{
-        if(token!==version || !computerTurn()) return;
-        if (worker) worker.terminate();
-        worker=null;
-        // One history entry per human move and computer answer.
-        setPage(mode,[...h,word],true);
-    };
-    timer=setTimeout(()=>{
-        if (token!==version) return;
-        if (h.length<4) return done(reply(h));
-        const fallback=()=>{if (token===version) done(reply(h))};
-        try {
-            const code=document.getElementById("logic").textContent+
-                "\nonmessage = e => postMessage(reply(e.data));";
-            const url=URL.createObjectURL(new Blob([code],{type:"text/javascript"}));
-            try {worker=new Worker(url)} finally {URL.revokeObjectURL(url)}
-            worker.onmessage=e=>done(e.data);
-            worker.onerror=e=>{e.preventDefault(); fallback()};
-            worker.postMessage(h);
-        } catch {fallback()}
-    },220);
+const page = document.getElementById('page');
+const gamePanel = document.getElementById('game');
+const nums = n => Array.from({length:n}, (_,i)=>i+1);
+const fmt = n => n.toLocaleString('en-US');
+const link = (path,text) => '<a href="#'+path+'">'+text+'</a>';
+const btn = (path,text,extra='') => '<button type="button" '+(path===null?'disabled':'data-go="'+path+'"')+' '+extra+'>'+text+'</button>';
+const plural = (n,unit) => fmt(n)+' '+unit+(n===1?'':'s');
+function check(condition) {
+    if (!condition) throw new RangeError('Invalid branch');
 }
-function loadPosition(){
-    version++;
-    clearTimeout(timer);
-    if(worker) worker.terminate();
-    worker=null;
-    selected=null;
-    const parts=location.hash.slice(1).split("/");
-    mode=parts.shift().toUpperCase()||"L";
-    try {
-        if (!["L","S","B"].includes(mode) || parts.length>16) throw Error();
-        h=parts;
-        pos=solver.read(h);
-    } catch {
-        mode="L"; h=[]; pos=solver.read([]);
-        history.replaceState(null,"","#L");
+function integer(value,lo,hi){
+    check(typeof value==='string' && /^[1-9][0-9]{0,7}$/.test(value) && +value>=lo && +value<=hi);
+    return +value;
+}
+function view(title,body,root='',up=''){
+    const nav=['<a href="index.html">Index</a>',link('','Flowers')];
+    if (root && root!==up) nav.push(link(root,'Restart'));
+    if (up) nav.push(btn(up,'Undo'));
+    page.innerHTML='<nav>'+nav.join(' · ')+'</nav><h2>'+title+'</h2>'+body;
+}
+function patternStyles(){
+    if(document.getElementById('patterns')) return;
+    const style=document.createElement('style');
+    style.id='patterns';
+    style.textContent=Array.from({length:256},(_,byte)=>{
+        const color=i=>byte&(1<<i)?'#e5b800':'purple';
+        const dots=nums(7).map(i=>(i*10)+'px 0 '+color(i));
+        return '.left'+byte+'::before,.right'+byte+'::after{background:'+color(0)+';box-shadow:'+dots.join(',')+'}';
+    }).join('\n');
+    document.head.appendChild(style);
+}
+let lastPattern='';
+function colorings(path,root,results,filter,selected){
+    const points=filter==='all'?null:integer(filter,1,8)-1;
+    const matches=points===null?results:results.filter(b=>b.y===points && b.p===points);
+    check(matches.length);
+    const listPath=path+'/'+filter;
+    if(selected!==undefined){
+        const m=integer(selected,1,full);
+        check(matches.some(b=>b.m===m));
+        lastPattern=listPath+'/'+m;
+        return flowerCase([toBoard(path.slice(2),m).slice(2)],listPath);
     }
-    paint();
-    if(computerTurn()) askComputer();
+    patternStyles();
+    const groups=Array.from({length:8},()=>[]);
+    for(const b of matches){
+        const label=positions.map(i=>b.m&(1<<i)?'Y':'P').join('');
+        groups[b.y].push('<a href="#'+listPath+'/'+b.m+'" class="left'+(b.m&255)+' right'+(b.m>>8)+
+            '" aria-label="'+label+'" title="'+label+'"></a>');
+    }
+    const jumps=points===null?groups.map((g,i)=>g.length?'<button type="button" data-score="'+i+'">'+i+'–'+i+'</button>':'').join(''):'';
+    const body=groups.map((g,i)=>g.length?
+        '<h3 id="score'+i+'">'+i+'–'+i+' ('+fmt(g.length)+')</h3><div class="patterns">'+g.join('')+'</div>':'').join('');
+    view(plural(matches.length,'coloring'),jumps+body,root,path);
+    if(lastPattern.startsWith(listPath+'/')){
+        const previous=page.querySelector('a[href="#'+lastPattern+'"]');
+        previous.focus({preventScroll:true});
+        previous.scrollIntoView({block:'center'});
+    }
 }
-document.getElementById("restart").onclick=()=>start(mode);
-window.addEventListener("hashchange",loadPosition);
-window.addEventListener("keydown",e=>{
-    if(e.ctrlKey||e.metaKey||e.altKey||e.repeat) return;
-    const key=e.key.toUpperCase();
-    if(key==="ESCAPE"){selected=null;paint()}
-    if(key==="R") start(mode);
-    if(["L","S","B"].includes(key)) start(key);
+
+const size=1<<16, full=size-1;
+const positions=nums(16).map(i=>i-1);
+function score(mask){
+    let points=0;
+    for (const i of positions)
+        if ((mask>>i)&(mask>>((i+1)%16))&1) points++;
+    return points;
+}
+let boards;
+function completions(y,p) {
+    if (!boards) {
+        boards=[];
+        for (let m=0;m<size;m++){
+            let n=0;
+            for(let t=m;t;t&=t-1) n++;
+            if(n===8) boards.push({m,y:score(m),p:score(full^m)});
+        }
+    }
+    return boards.filter(b=>(b.m&y)===y && !(b.m&p));
+}
+function toBoard(word,mask){
+    const free=positions.map(i=>i.toString(16)).filter(i=>!word.slice(1).includes(i));
+    while(free.length) {
+        const yellow=word.length%2===1;
+        const j=free.findIndex(i=>Boolean(mask&(1<<parseInt(i,16)))===yellow);
+        word+=free.splice(j,1)[0];
+    }
+    return '2/'+word;
+}
+function flowerCase(parts,listPath=''){
+    const [word,f,selected]=parts;
+    check(parts.length<=3 && /^t[0-9a-f]{0,16}$/.test(word));
+    const path='2/'+word, moves=word.slice(1), n=moves.length, colors=Array(16).fill('');
+    let y=0,p=0;
+    for(let i=0;i<n;i++){
+        const index=parseInt(moves[i],16);
+        check(!colors[index]);
+        colors[index]=i%2?'p':'y';
+        if(i%2) p|=1<<index;
+        else y|=1<<index;
+    }
+    const results=completions(y,p);
+    check(results.length>0);
+    if(f!==undefined) return colorings(path,'2/t',results,f,selected);
+    const controls=[];
+    if(n<16){
+        controls.push(link(path+'/all','All '+plural(results.length,'coloring')));
+    } else if(listPath) controls.push(link(listPath,'Colorings'));
+    game.showAdjacent(word,colors,controls.join(''));
+}
+
+const game=(()=>{
+    const board=document.getElementById("board"), lines=board.querySelector("svg");
+    const extras=document.getElementById("extras");
+    const undoButton=document.getElementById("undo");
+    let adjacent=null;
+    const points=Array.from({length:16},(_,i)=>{
+        const angle=Math.PI*i/8;
+        return [500+437*Math.sin(angle),500-437*Math.cos(angle)];
+    });
+    const colors=["yellow","purple"], names=["Lanie","Selena"];
+    let mode="L", h=[], pos, selected=null, worker=null, timer=0, version=0;
+    const buttons=points.map(([x,y],i)=>{
+        const b=document.createElement("button");
+        b.type="button";
+        b.textContent=i;
+        b.style.left=x/10+"%";
+        b.style.top=y/10+"%";
+        b.onclick=()=>{
+            if(adjacent) location.hash=adjacent.targets[i];
+            else choose(i);
+        };
+        b.oncontextmenu=e=>{
+            if (!adjacent && !h.length) {e.preventDefault(); start("S")}
+        };
+        board.appendChild(b);
+        return b;
+    });
+    function computerTurn(){
+        return h.length<16 && mode!=="B" && pos.p===(mode==="S"?0:1);
+    }
+    function draw(edges,finished,action){
+        const [y,p]=edges.map(list=>list.length);
+        const winner=finished?(y===p?"Draw":names[y>p?0:1]+" wins"):"";
+        document.getElementById("counts").textContent=y+" - "+p;
+        document.getElementById("winner").textContent=winner;
+        lines.replaceChildren();
+        edges.forEach((list,side)=>list.forEach(e=>{
+            const [x1,y1]=points[e>>4], [x2,y2]=points[e&15];
+            const line=document.createElementNS("http://www.w3.org/2000/svg","line");
+            for (const [attr,value] of Object.entries({x1,y1,x2,y2,stroke:side?"purple":"#d9ae00","stroke-width":4}))
+                line.setAttribute(attr,value);
+            lines.appendChild(line);
+        }));
+    }
+    function setColor(button,c){
+        button.style.backgroundColor=c?colors[c-1]:"";
+        button.style.color=c===2?"white":"black";
+    }
+    function showAdjacent(word,flowers,controls){
+        const moves=word.slice(1), path='2/'+word;
+        const edges=[[],[]];
+        adjacent={root:path.slice(0,3),targets:[],undo:moves.length?path.slice(0,-1):null};
+        undoButton.disabled=!adjacent.undo;
+        page.replaceChildren();
+        page.hidden=true;
+        gamePanel.hidden=false;
+        extras.hidden=false;
+        extras.innerHTML=controls;
+        buttons.forEach((b,i)=>{
+            const c=flowers[i]==='y'?1:flowers[i]==='p'?2:0, j=(i+1)%16;
+            if(c && flowers[i]===flowers[j]) edges[c-1].push((i<<4)|j);
+            const digit=i.toString(16);
+            adjacent.targets[i]=c?path.slice(0,3+moves.indexOf(digit)):path+digit;
+            setColor(b,c);
+            b.setAttribute("aria-disabled","false");
+            b.setAttribute("aria-pressed","false");
+            b.title="Flower "+i+(c?", "+colors[c-1]+". Undo from here":", white");
+            b.setAttribute("aria-label",b.title);
+        });
+        draw(edges,moves.length===16,"2a. Flowers");
+    }
+    function lastHumanMove(){
+        const player=mode==="S"?1:0;
+        for(let i=h.length-1;i>=0;i--){
+            if(mode==="B" || i%2===player) return i;
+        }
+        return -1;
+    }
+    function paint(){
+        undoButton.disabled=selected===null && lastHumanMove()<0;
+        const finished=h.length===16, waiting=computerTurn();
+        const action=(waiting?"Computer":mode==="B"?names[pos.p]:"You")+
+            (selected===null?" to play":" — connect "+selected+" to "+colors[pos.p]);
+        draw(pos.edges,finished,action);
+        buttons.forEach((b,i)=>{
+            const c=selected===i?pos.p+1:pos.board[i];
+            setColor(b,c);
+            b.setAttribute("aria-pressed",String(i===selected));
+            b.setAttribute("aria-label",i+" "+(c?colors[c-1]:"white"));
+            b.setAttribute("aria-disabled",String(finished||waiting||
+                (pos.board[i]!==0&&(selected===null||pos.board[i]!==pos.p+1))));
+        });
+    }
+    function choose(i){
+        if (computerTurn() || h.length===16) return;
+        if (!pos.board[i]){
+            if (h.length<2) return commit(String(i));
+            if (h.length<4) return commit(i+":"+h[pos.p]);
+            selected=selected===i?null:i;
+            paint();
+        } else if (selected!==null && pos.board[i]===pos.p+1) {
+            commit(selected+":"+i);
+        }
+    }
+    function positionHash(m,moves){return "#"+[m,...moves].join("/")}
+    function setPage(m,moves,replace=false){
+        history[replace?"replaceState":"pushState"](null,"",positionHash(m,moves));
+        loadPosition();
+    }
+    function start(m){setPage(m,[])}
+    function commit(word){setPage(mode,[...h,word])}
+
+    function askComputer(){
+        const token=version;
+        const done=word=>{
+            if(token!==version || !computerTurn()) return;
+            if (worker) worker.terminate();
+            worker=null;
+            setPage(mode,[...h,word],true);
+        };
+        timer=setTimeout(()=>{
+            if (token!==version) return;
+            if (h.length<4) return done(reply(h));
+            const fallback=()=>{if (token===version) done(reply(h))};
+            try {
+                const code=document.getElementById("logic").textContent+
+                    "\nonmessage = e => postMessage(reply(e.data));";
+                const url=URL.createObjectURL(new Blob([code],{type:"text/javascript"}));
+                try {worker=new Worker(url)} finally {URL.revokeObjectURL(url)}
+                worker.onmessage=e=>done(e.data);
+                worker.onerror=e=>{e.preventDefault(); fallback()};
+                worker.postMessage(h);
+            } catch {fallback()}
+        },220);
+    }
+    function cancelSearch(){
+        version++;
+        clearTimeout(timer);
+        if(worker) worker.terminate();
+        worker=null;
+    }
+    function loadPosition(){
+        cancelSearch();
+        if(adjacent){
+            adjacent=null;
+            extras.hidden=true;
+            extras.replaceChildren();
+            buttons.forEach(b=>b.removeAttribute("title"));
+        }
+        selected=null;
+        const parts=location.hash.slice(1).split("/");
+        mode=parts.shift().toUpperCase()||"L";
+        try {
+            if (!["L","S","B"].includes(mode) || parts.length>16) throw Error();
+            h=parts;
+            pos=solver.read(h);
+        } catch {
+            mode="L"; h=[]; pos=solver.read([]);
+            history.replaceState(null,"","#L");
+        }
+        paint();
+        if(computerTurn()) askComputer();
+    }
+    function restart(){
+        if(adjacent) location.hash=adjacent.root;
+        else start(mode);
+    }
+    document.getElementById("restart").onclick=restart;
+    undoButton.onclick=()=>{
+        if(adjacent){
+            if(adjacent.undo) location.hash=adjacent.undo;
+            return;
+        }
+        if(selected!==null){
+            selected=null;
+            paint();
+            return;
+        }
+        const i=lastHumanMove();
+        if(i>=0) setPage(mode,h.slice(0,i));
+    };
+    window.addEventListener("keydown",e=>{
+        if(gamePanel.hidden || e.ctrlKey||e.metaKey||e.altKey||e.repeat) return;
+        const key=e.key.toUpperCase();
+        if(key==="R") restart();
+        if(adjacent) return;
+        if(key==="ESCAPE"){selected=null;paint()}
+        if(["L","S","B"].includes(key)) start(key);
+    });
+    return {loadPosition,cancelSearch,showAdjacent};
+})();
+
+function render(){
+    const [tree,...parts]=location.hash.slice(1).split('/');
+    const playing=['L','S','B'].includes(tree.toUpperCase());
+    window.scrollTo(0,0);
+    gamePanel.hidden=!playing;
+    page.hidden=playing;
+    if(playing){
+        page.replaceChildren();
+        game.loadPosition();
+        return;
+    }
+    game.cancelSearch();
+    if(!tree){
+        document.title='Flowers';
+        page.innerHTML='<nav><a href="index.html">Index</a></nav>'+
+            '<p>'+link('2/t','2a. Adjacent flowers')+'</p>'+
+            '<p>'+link('L','2b. Play against Selena')+'</p>'+
+            '<p>'+link('S','2c. Play against Lanie')+'</p>';
+        return;
+    }
+    try {
+        check(tree==='2');
+        flowerCase(parts);
+    } catch(error) {
+        if(!(error instanceof RangeError && error.message==='Invalid branch')) throw error;
+        view('Unknown case','');
+    }
+}
+document.addEventListener('click',event=>{
+    const button=event.target.closest('button[data-go]');
+    if(button) location.hash=button.dataset.go;
+    const score=event.target.closest('button[data-score]');
+    if(score) document.getElementById('score'+score.dataset.score).scrollIntoView();
 });
-loadPosition();
+window.addEventListener('hashchange',render);
+render();
 </script>
+</body>
 </html>
