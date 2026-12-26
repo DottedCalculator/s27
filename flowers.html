@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flowers</title>
+<style>
+body { margin: 0 }
+header { padding: 8px }
+main { position: absolute; inset: 40px 0 0; margin: auto; width: min(96vw, calc(100vh - 48px), 680px); height: min(96vw, calc(100vh - 48px), 680px) }
+svg { position: absolute; width: 100%; height: 100%; pointer-events: none }
+main button { position: absolute; transform: translate(-50%,-50%); width: min(10vmin, 46px); height: min(10vmin, 36px); padding: 0 }
+button[aria-pressed="true"] { outline: 2px dashed black; outline-offset: 2px }
+</style>
+<header>
+<button type="button" id="restart">Restart</button>
+<a href="index.html">Change player</a>
+<output id="result" aria-live="polite"></output>
+</header>
+<main aria-label="Flower game">
+<svg viewBox="0 0 1000 1000" aria-hidden="true"></svg>
+</main>
+<script id="logic">
+function engine() {
+    // Pack two endpoints into one byte. "inside" describes one open arc.
+    const cache = new Map();
+    const ends = new Int32Array(256), inside = new Int32Array(256);
+    function edge(a,b) {return a < b ? 16*a+b : 16*b+a}
+    for (let i=0;i<16;i++) for (let j=i+1;j<16;j++) {
+        ends[edge(i,j)] = (1<<i) | (1<<j);
+        inside[edge(i,j)] = (1<<j) - (2<<i);
+    }
+    function crosses(e,f) {
+        const both=ends[f], inArc=both & inside[e];
+        return inArc !== 0 && inArc !== both;
+    }
+
+    // Positions use 0 for white, 1 for the player to move, 2 for the other.
+    // y and z hold vulnerable edges of the mover and opponent respectively.
+    // The board determines a rotation and reflection. Breaking ties arbitrarily
+    // can miss a cache hit, but cannot identify two inequivalent positions.
+    function key(b,y,z) {
+        const n=b.length, place=3**(n-1);
+        let best=Infinity, turn=0, direction=0;
+        for (const d of [1,-1]) {
+            let v=0;
+            for (let i=0;i<n;i++) v=3*v+b[d===1?i:n-i-1];
+            for (let i=0;i<n;i++) {
+                const start=d===1?i:n-i-1;
+                if (v<best) {best=v; turn=start; direction=d}
+                v=(v-place*b[start])*3+b[start];
+            }
+        }
+        const rot=i=>(n+direction*(i-turn))%n;
+        const rotate=e=>edge(rot(e>>4),rot(e&15));
+        const a=y.map(rotate), c=z.map(rotate);
+        const id=n*(1<<26)+best;
+        if (a.length+c.length<=1)
+            return id*1024+(a.length?1+a[0]:c.length?257+c[0]:0);
+        return id+'|'+a.sort().join('.')+'|'+c.sort().join('.');
+    }
+
+    // Consecutive flowers of one color have exactly the same crossing
+    // relationships with every possible future opposing edge. Merge such runs.
+    // Edges entirely inside a run can never be erased. Keep multiplicities
+    // for all other edges. Only FUTURE erasures enter the recursion.
+    function compress(board,y,z) {
+        const b=[], m=[];
+        for (const c of board) {
+            if (!c || c!==b[b.length-1]) b.push(c);
+            m.push(b.length-1);
+        }
+        if (b.length>1 && b[0] && b[0]===b[b.length-1]) {
+            b.pop();
+            for (let i=m.length-1;i>=0 && m[i]===b.length;i--) m[i]=0;
+        }
+        function translate(list) {
+            const result=[];
+            for (const e of list) {
+                const a=m[e>>4], c=m[e&15];
+                if (a!==c) result.push(edge(a,c));
+            }
+            return result;
+        }
+        return [b,translate(y),translate(z)];
+    }
+
+    function moves(b,z) {
+        const n=b.length, list=[];
+        for (let i=0;i<n;i++) if (b[i]===0) {
+            const p=b[(i+n-1)%n], q=b[(i+1)%n];
+            const safe=(p===1 || q===1);
+            let triedSide=false;
+            for (let j=0;j<n;j++) if (b[j]===1) {
+                const e=edge(i,j), length=Math.min(Math.abs(i-j),n-Math.abs(i-j));
+                const left=z.filter(f=>!crosses(e,f)), count=z.length-left.length;
+                // If a side from i is available, it dominates any other edge
+                // from i that erases nothing. Two available sides are equivalent.
+                if (safe && length>1 && !count) continue;
+                if (length===1 && triedSide) continue;
+                if (length===1) triedSide=true;
+                const priority=1000*count + 100*(length===1)
+                            + 5*((p===2)+(q===2)) + 3*(p===1 && q===1) - length;
+                list.push({i,e,count,left,priority});
+            }
+        }
+        return list.sort((a,b)=>b.priority-a.priority);
+    }
+
+    // Is the mover able to force at least k future opposing erasures minus
+    // future own erasures? A move erasing c contributes c minus the child's
+    // value. Thus this threshold is attainable iff some child cannot force
+    // c-k+1. The last move is always permanent.
+    function can(b,y,z,k) {
+        let w=0;
+        for (const v of b) if (!v) w++;
+        if (!w) return k<=0;
+        if (k<=-y.length-Math.floor(w/2)) return true;
+        if (k>z.length+Math.floor((w-1)/2)) return false;
+        if (w===1) {
+            if (k<=0) return true;
+            const i=b.indexOf(0);
+            for (let j=0;j<b.length;j++) if (b[j]===1) {
+                let count=0;
+                for (const f of z) if (crosses(edge(i,j),f)) count++;
+                if (count>=k) return true;
+            }
+            return false;
+        }
+        const id=key(b,y,z), v=cache.get(id);
+        if (v && v[0]>=k) return true;
+        if (v && v[1]<k) return false;
+        for (const m of moves(b,z)) {
+            const next=b.map((c,i)=>i===m.i ? 2 : c ? 3-c : 0);
+            const child=compress(next,m.left,[...y,m.e]);
+            if (!can(...child,m.count-k+1)) {
+                if (v) v[0]=k;
+                else cache.set(id,[k,99]);
+                return true;
+            }
+        }
+        if (v) v[1]=k-1;
+        else cache.set(id,[-99,k-1]);
+        return false;
+    }
+
+    // Keep real labels until the start of each minimax query.
+    function read(history) {
+        const board=Array(16).fill(0), edges=[[],[]], lost=[0,0];
+        function check(cond,word) {if (!cond) throw Error('Invalid move '+word)}
+        for (let t=0;t<history.length;t++) {
+            const word=String(history[t]), parts=word.split(':'), p=t%2;
+            check(parts.length===(t<2?1:2) && parts.every(s=>/^(?:[0-9]|1[0-5])$/.test(s)),word);
+            const [i,j]=parts.map(Number);
+            check(board[i]===0,word);
+            if (t>=2) {
+                check(board[j]===1+p,word);
+                const e=edge(i,j), old=edges[1-p];
+                edges[p].push(e);
+                edges[1-p]=old.filter(f=>!crosses(e,f));
+                lost[1-p]+=old.length-edges[1-p].length;
+            }
+            board[i]=p+1;
+        }
+        const p=history.length%2;
+        const state=compress(board.map(c=>c && (p?3-c:c)),edges[p],edges[1-p]);
+        return {board,edges,lost,p,state,lead:lost[1-p]-lost[p]};
+    }
+
+    function outcome(history) {
+        const {state,lead}=read(history);
+        if (history.length<=2) return 0; // interval strategy for either player
+        if (can(...state,1-lead)) return 1;
+        return can(...state,-lead)?0:-1;
+    }
+    return {read,can,outcome};
+}
+
+// Clockwise labels. Positions use a list of moves such as 0, 8, 1:0, 2:8.
+const solver=engine();
+function reply(h) {
+    const a=solver.read(h), n=h.length;
+    if (!n) return "0";
+    const root=Number(h[0]);
+    if (n===1) return String((root+8)%16);
+    const other=Number(h[1]);
+
+    // Exact opening choices verified against the minimax solver.
+    if (n===2) return ((root+(other===(root+1)%16 ? 15 : 1))%16)+":"+root;
+    if (n===3) {
+        const x=Number(h[2].split(":")[0]);
+        const d=(other-root+16)%16, k=(x-root+16)%16;
+        // If yellow jumped, play next to its new endpoint across the chord.
+        // Otherwise every legal purple reply draws against perfect play.
+        let y=(x+(d<k?1:15))%16;
+        if (a.board[y]) y=(x+(d<k?15:1))%16;
+        if (a.board[y]) y=a.board.indexOf(0);
+        return y+":"+other;
+    }
+
+    const candidates=[];
+    for (let i=0;i<16;i++) if (!a.board[i]) {
+        for (let j=0;j<16;j++) if (a.board[j]===a.p+1) {
+            const word=i+":"+j, child=solver.read([...h,word]);
+            const length=Math.min(Math.abs(i-j),16-Math.abs(i-j));
+            const erased=child.lost[1-a.p]-a.lost[1-a.p];
+            candidates.push({word,child,order:100*erased-length});
+        }
+    }
+    candidates.sort((x,y)=>y.order-x.order);
+    // Try to force a win, then a draw. No need to search the rest after success.
+    for (const goal of [1,0]) {
+        for (const {word,child} of candidates)
+            if (!solver.can(...child.state,1-goal-child.lead)) return word;
+    }
+    return candidates[0].word;
+}
+</script>
+<script>
+const board=document.querySelector("main"), lines=document.querySelector("svg");
+const points=Array.from({length:16},(_,i)=>{
+    const angle=Math.PI*i/8;
+    return [500+437*Math.sin(angle),500-437*Math.cos(angle)];
+});
+const colors=["yellow","purple"], names=["Lanie","Selena"];
+let mode="L", h=[], pos, selected=null, worker=null, timer=0, version=0;
+const buttons=points.map(([x,y],i)=>{
+    const b=document.createElement("button");
+    b.type="button";
+    b.textContent=i;
+    b.style.left=x/10+"%";
+    b.style.top=y/10+"%";
+    b.onclick=()=>choose(i);
+    b.oncontextmenu=e=>{
+        if (!h.length) {e.preventDefault(); start("S")}
+    };
+    board.appendChild(b);
+    return b;
+});
+function computerTurn(){
+    return h.length<16 && mode!=="B" && pos.p===(mode==="S"?0:1);
+}
+function paint(){
+    const finished=h.length===16, waiting=computerTurn();
+    const [y,p]=pos.edges.map(list=>list.length);
+    let action=finished ? (y===p?"Draw":names[y>p?0:1]+" wins") :
+        (waiting?"Computer":mode==="B"?names[pos.p]:"You")+
+        (selected===null?" to play":" — connect "+selected+" to "+colors[pos.p]);
+    document.title=action+" | Lanie "+y+" – "+p+" Selena";
+    document.getElementById("result").textContent=finished
+        ? action+" "+Math.max(y,p)+"–"+Math.min(y,p)
+        : "";
+    board.setAttribute("aria-label",document.title);
+    lines.replaceChildren();
+    pos.edges.forEach((edges,side)=>edges.forEach(e=>{
+        const [x1,y1]=points[e>>4], [x2,y2]=points[e&15];
+        const line=document.createElementNS("http://www.w3.org/2000/svg","line");
+        for (const [attr,value] of Object.entries({x1,y1,x2,y2,stroke:side?"purple":"#d9ae00","stroke-width":4}))
+            line.setAttribute(attr,value);
+        lines.appendChild(line);
+    }));
+    buttons.forEach((b,i)=>{
+        const c=selected===i?pos.p+1:pos.board[i];
+        b.style.backgroundColor=c?colors[c-1]:"";
+        b.style.color=c===2?"white":"black";
+        b.setAttribute("aria-pressed",String(i===selected));
+        b.setAttribute("aria-label",i+" "+(c?colors[c-1]:"white"));
+        b.setAttribute("aria-disabled",String(finished||waiting||
+            (pos.board[i]!==0&&(selected===null||pos.board[i]!==pos.p+1))));
+    });
+}
+function choose(i){
+    if (computerTurn() || h.length===16) return;
+    if (!pos.board[i]){
+        if (h.length<2) return commit(String(i));
+        if (h.length<4) return commit(i+":"+h[pos.p]); // only possible endpoint
+        selected=selected===i?null:i;
+        paint();
+    } else if (selected!==null && pos.board[i]===pos.p+1) {
+        commit(selected+":"+i);
+    }
+}
+function link(m,moves){return "#"+[m,...moves].join("/")}
+function setPage(m,moves,replace=false){
+    history[replace?"replaceState":"pushState"](null,"",link(m,moves));
+    loadPosition();
+}
+function start(m){setPage(m,[])}
+function commit(word){setPage(mode,[...h,word])}
+
+// Keep the board responsive during a search. A stale reply after Back is discarded.
+function askComputer(){
+    const token=version;
+    const done=word=>{
+        if(token!==version || !computerTurn()) return;
+        if (worker) worker.terminate();
+        worker=null;
+        // One history entry per human move and computer answer.
+        setPage(mode,[...h,word],true);
+    };
+    timer=setTimeout(()=>{
+        if (token!==version) return;
+        if (h.length<4) return done(reply(h));
+        const fallback=()=>{if (token===version) done(reply(h))};
+        try {
+            const code=document.getElementById("logic").textContent+
+                "\nonmessage = e => postMessage(reply(e.data));";
+            const url=URL.createObjectURL(new Blob([code],{type:"text/javascript"}));
+            try {worker=new Worker(url)} finally {URL.revokeObjectURL(url)}
+            worker.onmessage=e=>done(e.data);
+            worker.onerror=e=>{e.preventDefault(); fallback()};
+            worker.postMessage(h);
+        } catch {fallback()}
+    },220);
+}
+function loadPosition(){
+    version++;
+    clearTimeout(timer);
+    if(worker) worker.terminate();
+    worker=null;
+    selected=null;
+    const parts=location.hash.slice(1).split("/");
+    mode=parts.shift().toUpperCase()||"L";
+    try {
+        if (!["L","S","B"].includes(mode) || parts.length>16) throw Error();
+        h=parts;
+        pos=solver.read(h);
+    } catch {
+        mode="L"; h=[]; pos=solver.read([]);
+        history.replaceState(null,"","#L");
+    }
+    paint();
+    if(computerTurn()) askComputer();
+}
+document.getElementById("restart").onclick=()=>start(mode);
+window.addEventListener("hashchange",loadPosition);
+window.addEventListener("keydown",e=>{
+    if(e.ctrlKey||e.metaKey||e.altKey||e.repeat) return;
+    const key=e.key.toUpperCase();
+    if(key==="ESCAPE"){selected=null;paint()}
+    if(key==="R") start(mode);
+    if(["L","S","B"].includes(key)) start(key);
+});
+loadPosition();
+</script>
+</html>
